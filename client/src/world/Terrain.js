@@ -8,6 +8,30 @@ import { themeFor } from './themes.js';
 
 const r25 = (v) => Math.round(v / 25) * 25;
 
+// v^-1.6 by table lookup: the far-field weight in compute() is evaluated ~100 times per terrain
+// point (millions of times per map), and Math.pow was ~90% of the terrain build. The table is
+// indexed by the float's exponent and top 12 mantissa bits and interpolated linearly: relative
+// error under 2e-7, i.e. well under a millimetre of ground height. Out-of-range values use Math.pow.
+const LUT_BITS = 12;
+const LUT_M = 1 << LUT_BITS;
+const LUT_E0 = 1023 + 9; // 512
+const LUT_E1 = 1023 + 27; // 134 million (d2 + 900 for points ~11 km apart)
+const LUT = new Float64Array((LUT_E1 - LUT_E0) * LUT_M + 1);
+for (let e = LUT_E0; e < LUT_E1; e++) for (let m = 0; m < LUT_M; m++) LUT[(e - LUT_E0) * LUT_M + m] = Math.pow(2 ** (e - 1023) * (1 + m / LUT_M), -1.6);
+LUT[LUT.length - 1] = Math.pow(2 ** (LUT_E1 - 1023), -1.6);
+const f64 = new Float64Array(1);
+const u32 = new Uint32Array(f64.buffer); // [low, high] words (little-endian, as on every browser platform)
+const SHIFT = 20 - LUT_BITS;
+function invPow16(v) {
+  f64[0] = v;
+  const hi = u32[1];
+  const e = hi >>> 20;
+  if (e < LUT_E0 || e >= LUT_E1) return Math.pow(v, -1.6);
+  const idx = (e - LUT_E0) * LUT_M + ((hi >>> SHIFT) & (LUT_M - 1));
+  const frac = (hi & ((1 << SHIFT) - 1)) / (1 << SHIFT);
+  return LUT[idx] + (LUT[idx + 1] - LUT[idx]) * frac;
+}
+
 export class Terrain {
   constructor(track) {
     this.track = track;
@@ -68,6 +92,29 @@ export class Terrain {
       if (t.FLAGS[i] & FLAG.BRIDGE) continue;
       this.coarse.push({ x: t.X[i], y: t.Y[i], z: t.Z[i] });
     }
+    // flat copies for the hot loop in compute() (same values, same order: identical heights)
+    this.coarseX = Float64Array.from(this.coarse, (r) => r.x);
+    this.coarseY = Float64Array.from(this.coarse, (r) => r.y);
+    this.coarseZ = Float64Array.from(this.coarse, (r) => r.z);
+    this._cells = null;
+  }
+
+  /**
+   * Dense lookup of the road hash over the whole terrain area (+3 cells), built once: compute()
+   * reads 49 cells per point, and an array index is far cheaper than 49 Map lookups. Each entry is
+   * the hash's own list for that cell, so results are exactly what the Map gives.
+   */
+  _cellGrid() {
+    const cs = this.cellSize;
+    const G = this.OUTER;
+    const ix0 = Math.floor((G.cx - G.half) / cs) - 4;
+    const iz0 = Math.floor((G.cz - G.half) / cs) - 4;
+    const nx = Math.floor((G.cx + G.half) / cs) + 5 - ix0;
+    const nz = Math.floor((G.cz + G.half) / cs) + 5 - iz0;
+    const cells = new Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) cells[j * nx + i] = this.hash.get(this._key(ix0 + i, iz0 + j));
+    this._cells = { cells, ix0, iz0, nx, nz };
+    return this._cells;
   }
 
   _key(ix, iz) {
@@ -145,9 +192,12 @@ export class Terrain {
     let near = null;
     let sw = 0;
     let swy = 0;
+    const C = this._cells || this._cellGrid();
     for (let a = -3; a <= 3; a++) {
       for (let b = -3; b <= 3; b++) {
-        const list = this.hash.get(this._key(ix + a, iz + b));
+        const ci = ix + a - C.ix0;
+        const cj = iz + b - C.iz0;
+        const list = ci >= 0 && ci < C.nx && cj >= 0 && cj < C.nz ? C.cells[cj * C.nx + ci] : this.hash.get(this._key(ix + a, iz + b));
         if (!list) continue;
         for (const r of list) {
           const dx = r.x - x;
@@ -167,16 +217,22 @@ export class Terrain {
     let cw = 0;
     let cwy = 0;
     let cMin = Infinity;
-    for (const r of this.coarse) {
-      const dx = r.x - x;
-      const dz = r.z - z;
+    const CX = this.coarseX;
+    const CY = this.coarseY;
+    const CZ = this.coarseZ;
+    // within 40 m of the road the far-field height has no weight (only its nearest distance is used)
+    const needFar = !near || sw <= 0 || minD2 > 1600;
+    for (let k = 0; k < CX.length; k++) {
+      const dx = CX[k] - x;
+      const dz = CZ[k] - z;
       const d2 = dx * dx + dz * dz;
       if (d2 < cMin) cMin = d2;
-      const w = 1 / Math.pow(d2 + 900, 1.6);
+      if (!needFar) continue;
+      const w = invPow16(d2 + 900);
       cw += w;
-      cwy += w * r.y;
+      cwy += w * CY[k];
     }
-    const coarseY = cwy / cw;
+    const coarseY = needFar ? cwy / cw : 0;
     const dist = near ? Math.sqrt(minD2) : Math.sqrt(cMin);
     const fineY = sw > 0 ? swy / sw : coarseY;
     let baseY = lerp(fineY, coarseY, smoothstep(40, 85, dist));
@@ -195,9 +251,13 @@ export class Terrain {
     const farD = Math.sqrt(cMin);
     let mountains = n.ridged(x / R.mountScale, z / R.mountScale, 5) * R.mountains * smoothstep(R.near, R.far, farD);
     let peaks = 0;
+    let crag = -1; // the peak texture only depends on (x, z): computed once, only if a peak is in range
     for (const [px, pz, h, r] of this.peaks) {
       const d2 = ((x - px) ** 2 + (z - pz) ** 2) / (r * r);
-      if (d2 < 9) peaks += h * Math.exp(-d2 * 1.4) * (0.85 + 0.3 * n.ridged(x / 160, z / 160, 3));
+      if (d2 < 9) {
+        if (crag < 0) crag = n.ridged(x / 160, z / 160, 3);
+        peaks += h * Math.exp(-d2 * 1.4) * (0.85 + 0.3 * crag);
+      }
     }
     mountains += peaks * smoothstep(corridor, corridor + 160, dist);
     if (this.env.mesas) {

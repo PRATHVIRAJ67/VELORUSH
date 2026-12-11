@@ -119,6 +119,20 @@ button, input, select { font-family: var(--body); font-weight: 700; }
 .dc-tag em { font-style: normal; letter-spacing: 0.04em; color: #ffb066; }
 .daily-card b { display: block; margin: 3px 0 2px; font-size: 16px; }
 .daily-card small { display: block; color: var(--muted); font-size: 12px; }
+/* daily bonus: main-menu streak card + results banner */
+.bonus-card { margin-top: 8px; padding: 9px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-border); }
+.bonus-card.ready { background: linear-gradient(135deg, rgba(255, 210, 60, 0.2), rgba(255, 140, 40, 0.08)); border-color: rgba(255, 200, 70, 0.5); }
+.bonus-card small { display: block; color: var(--muted); font-size: 12px; }
+.bonus-card.ready small { color: var(--text); }
+.bonus-days { display: flex; gap: 4px; margin: 6px 0 4px; }
+.bonus-days i { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); }
+.bonus-days i.got { background: #ffc14d; }
+.bonus-days i.today { background: rgba(255, 193, 77, 0.45); box-shadow: 0 0 0 1px #ffc14d inset; }
+.res-bonus { display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: linear-gradient(135deg, rgba(255, 210, 60, 0.18), rgba(255, 140, 40, 0.06)); border-left: 3px solid #ffd23c; }
+.res-bonus.show { display: block; animation: bonus-pop 0.5s cubic-bezier(.2, 1.4, .4, 1); }
+.res-bonus b { display: block; font-size: 16px; color: #ffe08a; }
+.res-bonus small { display: block; margin-top: 2px; color: var(--text); font-size: 13px; }
+@keyframes bonus-pop { from { transform: scale(0.92); opacity: 0; } to { transform: none; opacity: 1; } }
 .mc-prog { min-height: 1.3em; margin-top: 3px; font-size: 13px; color: #ffe2a8; }
 .tt-medals { display: block; margin-top: 4px; color: #ffc14d; font-size: 13px; }
 .res-goal { display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 193, 77, 0.1); border-left: 3px solid #ffc14d; }

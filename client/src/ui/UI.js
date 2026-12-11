@@ -5,8 +5,10 @@ import { Minimap } from './Minimap.js';
 import { GaragePreview } from './GaragePreview.js';
 import { drawMapPreview, MAP_LIST } from './MapPreview.js';
 import { saveProfile, saveSettings, loadSettings } from '../core/Storage.js';
-import { bestMapMedal, bestWin, medalCount, medalTargets, skillName, dailyChallenge, dailyStatus, DAILY_XP } from '../core/progress.js';
+import { bestMapMedal, bestWin, medalCount, medalTargets, skillName, dailyChallenge, dailyStatus, DAILY_XP, loginBonusStatus, claimLoginBonus, LOGIN_COINS } from '../core/progress.js';
+import { stuntData } from '../core/stuntProfile.js';
 import { analytics } from '../core/analytics.js';
+import { platform } from '../core/platform.js';
 import { StuntUI } from './StuntUI.js';
 import { NITRO } from '@shared/stunts/config.js';
 
@@ -79,6 +81,7 @@ export class UI {
 
   showMenu(name) {
     this._stopAutoNext();
+    if (name !== 'lobby') platform.hideInviteButton();
     const id = 'menu-' + name;
     for (const m of MENUS) $(m).classList.toggle('show', m === id);
     $('hud').classList.remove('show');
@@ -104,6 +107,7 @@ export class UI {
 
   hideMenus() {
     this._stopAutoNext();
+    platform.hideInviteButton();
     this.app.net?.watchPublic(false);
     for (const m of MENUS) $(m).classList.remove('show');
     this.garage?.stop();
@@ -145,7 +149,18 @@ export class UI {
   }
 
   // ---------------- controls card (before every race) ----------------
+  /**
+   * Shown at the start of a race. A player's first two starts hold the countdown until it closes
+   * (5 s or a tap); the next eight show it while the countdown runs; after that it stays away
+   * (the controls stay listed in Settings, also reachable from the pause menu).
+   */
   showControlsCard(ms = 5000) {
+    const p = this.app.profile;
+    const seen = p.ccSeen | 0;
+    if (seen >= 10) return;
+    p.ccSeen = seen + 1;
+    saveProfile(p);
+    this._ccHold = seen < 2;
     clearTimeout(this._ccTimer);
     $('controls-card').classList.add('show');
     // progress bar drains over the auto-close time
@@ -165,6 +180,11 @@ export class UI {
 
   get controlsCardOpen() {
     return $('controls-card').classList.contains('show');
+  }
+
+  /** The card is open and holding the countdown (a player's first starts only). */
+  get controlsCardHolding() {
+    return this._ccHold && this.controlsCardOpen;
   }
 
   // ---------------- messages ----------------
@@ -297,9 +317,43 @@ export class UI {
     document.body.classList.remove('racing');
     this.updateTouchVisibility();
     this.refreshResults(res, true);
+    this._dailyBonus(res);
     // single player: the next race starts by itself unless the player chooses something else
     // (stunt levels wait for the player: retry or next level is their call)
     if (!this.app.session?.isNet && !this.app.session?.isStunt) this._startAutoNext();
+  }
+
+  // ---------------- daily bonus ----------------
+  /** First finish of the day pays the daily bonus; the banner also promises tomorrow's bigger one. */
+  _dailyBonus(res) {
+    const el = $('res-bonus');
+    el.classList.remove('show');
+    const me = res.rows?.find((r) => r.isLocal);
+    const finished = res.stunt ? !!res.stunt.complete || !!res.columns : me?.time != null || !!res.finish;
+    if (!finished) return;
+    const p = this.app.profile;
+    const st = claimLoginBonus(p);
+    if (!st) return;
+    const sd = stuntData(p);
+    sd.coins += st.coins;
+    saveProfile(p);
+    analytics.track('streak_reward', { v: st.day, v2: st.coins });
+    el.innerHTML = `<b>🎁 Daily bonus · Day ${st.day}/7 · +🪙 ${st.coins}</b><small>Come back tomorrow for Day ${st.tomorrowDay}: 🪙 ${st.tomorrowCoins}${st.tomorrowDay === 7 ? ' (biggest bonus of the week)' : ''}. Spend coins on bikes in Stunt Park.</small>`;
+    void el.offsetWidth;
+    el.classList.add('show');
+    // short screens scroll the results panel: make sure the promise of tomorrow is seen anyway
+    setTimeout(() => this.toast(`🎁 Daily bonus +🪙 ${st.coins} · come back tomorrow for 🪙 ${st.tomorrowCoins}`, 4500), 1200);
+  }
+
+  _renderBonusCard() {
+    const st = loginBonusStatus(this.app.profile);
+    const got = st.claimedToday ? st.day : st.day - 1;
+    $('bonus-card').classList.toggle('ready', !st.claimedToday);
+    $('bonus-day').textContent = st.claimedToday ? `✓ Day ${st.day}/7` : `Day ${st.day}/7`;
+    $('bonus-days').innerHTML = LOGIN_COINS.map((_, i) => `<i class="${i < got ? 'got' : !st.claimedToday && i === st.day - 1 ? 'today' : ''}"></i>`).join('');
+    $('bonus-text').textContent = st.claimedToday
+      ? `Collected today · tomorrow: 🪙 ${st.tomorrowCoins}`
+      : `Finish any race today to collect 🪙 ${st.coins}`;
   }
 
   // ---------------- auto next race (results) ----------------
@@ -371,6 +425,9 @@ export class UI {
     $('btn-res-menu').textContent = res.menuLabel || 'Main menu';
     const f = res.finish;
     if (f && animateXp) {
+      // a moment worth celebrating: tell the portal (CrazyGames happytime)
+      const me = res.rows.find((r) => r.isLocal);
+      if (f.xp?.levelsUp || f.newRecord || f.medal || (me?.place === 1 && res.rows.length > 1) || res.stunt?.complete) platform.happytime();
       $('xp-lines').innerHTML = f.lines.map(([t, v]) => `<div><span>${t}</span><b>+${v} XP</b></div>`).join('') + (f.newRecord ? '<div class="rec">NEW PERSONAL BEST</div>' : '');
       const fill = $('res-xp');
       const { before, after, levelsUp } = f.xp;
@@ -426,6 +483,7 @@ export class UI {
     $('daily-title').textContent = ch.title;
     $('daily-desc').textContent = st.doneToday ? 'Done today ✓ · new ride tomorrow' : `${ch.desc} · +${DAILY_XP} XP`;
     $('daily-streak').textContent = st.streak ? `🔥 ${st.streak}` : '';
+    this._renderBonusCard();
   }
 
   // ---------------- play menu ----------------
@@ -521,6 +579,10 @@ export class UI {
 
   renderLobby(room, myId) {
     $('lobby-code').textContent = room.code;
+    // CrazyGames: the portal's own invite button for private rooms and stunt challenges
+    if (this.currentMenu === 'lobby' && !room.public) platform.showInviteButton(room.code);
+    else platform.hideInviteButton();
+    $('btn-copy-code').textContent = platform.active ? 'Copy invite link' : 'Copy';
     const stunt = room.settings.mode === 'stunt';
     $('menu-lobby').classList.toggle('stunt-lobby', stunt);
     $('lobby-kind').textContent = stunt ? '🤸 STUNT CHALLENGE · CODE' : room.public ? '🌍 PUBLIC RACE · CODE' : 'ROOM CODE';
@@ -611,6 +673,7 @@ export class UI {
     $('set-quality').value = s.quality;
     $('set-speedfx').checked = s.speedFx;
     $('set-fps').checked = s.showFps;
+    $('set-fpscap').value = String(s.fps === 30 ? 30 : 60);
     $('set-cam').value = String(s.cam);
     $('set-shake').checked = s.shake;
     $('set-master').value = s.master;
@@ -620,11 +683,18 @@ export class UI {
     $('set-touch').value = s.touch;
   }
 
+  /** The automatic quality watcher changed the setting: keep the Settings screen in step. */
+  syncQuality() {
+    $('set-quality').value = this.app.settings.quality;
+    $('set-fpscap').value = String(this.app.settings.fps === 30 ? 30 : 60);
+  }
+
   _readSettings() {
     const s = this.app.settings;
     s.quality = $('set-quality').value;
     s.speedFx = $('set-speedfx').checked;
     s.showFps = $('set-fps').checked;
+    s.fps = Number($('set-fpscap').value) === 30 ? 30 : 60;
     s.cam = Number($('set-cam').value);
     s.shake = $('set-shake').checked;
     s.master = Number($('set-master').value);
@@ -685,7 +755,10 @@ export class UI {
       });
     });
     // settings
-    for (const id of ['set-quality', 'set-speedfx', 'set-fps', 'set-cam', 'set-shake', 'set-assist', 'set-touch']) $(id).addEventListener('change', () => this._readSettings());
+    // picking a quality by hand turns the automatic frame-rate watcher off
+    $('set-quality').addEventListener('change', () => (app.settings.qualityAuto = false));
+    $('set-fpscap').addEventListener('change', () => (app.settings.qualityAuto = false));
+    for (const id of ['set-quality', 'set-speedfx', 'set-fps', 'set-fpscap', 'set-cam', 'set-shake', 'set-assist', 'set-touch']) $(id).addEventListener('change', () => this._readSettings());
     for (const id of ['set-master', 'set-sfx', 'set-music']) $(id).addEventListener('input', () => this._readSettings());
     click('btn-settings-back', () => {
       if (this.settingsReturn === 'pause') this.closeRaceSettings();
@@ -800,7 +873,10 @@ export class UI {
     click('btn-host-start', () => app.net.startRace());
     click('btn-copy-code', () => {
       const code = $('lobby-code').textContent;
-      navigator.clipboard?.writeText(code).then(() => this.toast('Room code copied'), () => this.toast(code));
+      // on CrazyGames a link that opens the game straight into this room
+      const link = platform.inviteLink(code);
+      const text = link || code;
+      navigator.clipboard?.writeText(text).then(() => this.toast(link ? 'Invite link copied: friends join with one click' : 'Room code copied'), () => this.toast(text));
     });
     for (const [id, key] of [['lobby-laps', 'laps'], ['lobby-bots', 'bots'], ['lobby-skill', 'skill'], ['lobby-weather', 'weather'], ['lobby-track', 'track']]) {
       $(id).addEventListener('change', () => app.net.updateSettings({ [key]: ['skill', 'weather', 'track'].includes(key) ? $(id).value : Number($(id).value) }));

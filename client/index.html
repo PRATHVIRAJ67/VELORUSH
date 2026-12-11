@@ -57,6 +57,12 @@
               <b id="daily-title"></b>
               <small id="daily-desc"></small>
             </button>
+            <!-- daily bonus: coins for the first finish each day, 7-day streak (core/progress.js) -->
+            <div class="bonus-card" id="bonus-card">
+              <span class="dc-tag">DAILY BONUS <em id="bonus-day"></em></span>
+              <div class="bonus-days" id="bonus-days"></div>
+              <small id="bonus-text"></small>
+            </div>
           </div>
           <!-- install pop-up (shown by core/install.js when the browser can install the game) -->
           <div class="install-card" id="install-card" role="dialog" aria-label="Install Velo Rush">
@@ -263,6 +269,8 @@
               <label class="row">Quality
                 <select id="set-quality"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option></select></label>
               <label class="row">Speed effects <input type="checkbox" id="set-speedfx" /></label>
+              <label class="row">Frame rate
+                <select id="set-fpscap"><option value="60">60 FPS (smooth)</option><option value="30">30 FPS (battery saver)</option></select></label>
               <label class="row">Show FPS <input type="checkbox" id="set-fps" /></label>
               <h2>Camera</h2>
               <label class="row">Distance
@@ -441,6 +449,7 @@
                 <div class="xpbar big"><div id="res-xp"></div></div>
                 <div class="xp-level" id="res-level"></div>
               </div>
+              <div class="res-bonus" id="res-bonus"></div>
               <div class="res-goal" id="res-goal"><b id="goal-title"></b><small id="goal-sub"></small></div>
               <div class="btn-row">
                 <button class="btn ghost" id="btn-res-skip">Skip to end</button>

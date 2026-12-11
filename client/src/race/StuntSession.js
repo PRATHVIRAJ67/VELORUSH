@@ -127,7 +127,7 @@ export class StuntSession extends SessionBase {
       this._remotes(dt);
     } else {
       // solo holds the countdown while the controls card is up
-      if (!(run.state.phase === 'countdown' && app.ui.controlsCardOpen)) run.update(inp, dt);
+      if (!(run.state.phase === 'countdown' && app.ui.controlsCardHolding)) run.update(inp, dt);
       this.tickCountdown(run.state.time);
     }
     if (!this.spectator) {

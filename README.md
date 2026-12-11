@@ -67,6 +67,24 @@ npm run build:crazygames   # → client/dist-crazygames
 
 This build has relative paths, connects multiplayer to the Cloudflare Worker (`client/.env.crazygames`), leaves out the install-as-app feature (portals don't allow install prompts), and tags analytics as `crazygames`. The upload box takes files, not folders or zips. Put `index.html` and everything in `assets/` into one flat folder, change `./assets/` to `./` in `index.html`, then drag every file in under **Submit new version**.
 
+**CrazyGames SDK** (`client/src/core/platform.js`, portal build only). The game loads the CrazyGames HTML5 SDK v3 at start-up and never waits on it for more than a few seconds; if it is missing, blocked or disabled, the game runs exactly like the web build. With the SDK:
+
+- `loadingStart` / `loadingStop` wrap the first load, and `gameplayStart` / `gameplayStop` follow riding (countdown to finish line) versus menus, pause and results.
+- `happytime` fires on wins, level ups, medals, personal bests and completed stunt levels.
+- The portal's mute setting silences the game.
+- Profile and settings are saved through the SDK **Data module**: synced to the player's CrazyGames account when logged in, local storage for guests. Progress already in the browser's local storage is copied over once. Ghost replays stay in local storage (the Data module allows 1 MB in total).
+- Private rooms and stunt challenges show the portal's **invite button**, and the lobby's copy button copies a CrazyGames invite link. A friend who opens the link lands straight in the room.
+- A logged-in player's CrazyGames username replaces the random `RiderNNN` default name (never a name they chose).
+
+Test the portal build locally (the SDK runs in its local mode on localhost and logs every call):
+
+```bash
+npm run build:crazygames
+cd client && npx vite preview --outDir dist-crazygames --port 4190   # terminal 1
+npm run dev:server                                                   # terminal 2 (invite test)
+URL=http://localhost:4190/ node tools/portal-test.mjs <outDir>       # 24 checks
+```
+
 ## Testing multiplayer locally
 
 1. Start the server (`npm run dev:server`) and the client (`npm run dev:client`).
@@ -196,11 +214,15 @@ Other devices on your LAN can join at `http://<your-LAN-IP>:5173`. The client co
 - **Next goal**: after a race, the results screen shows how far you are from the next medal or your best, plus a one-tap action: race your ghost, try a harder field, or go to the next map.
 - **Daily Ride**: one challenge per calendar day (the same for everyone), started from the profile card on the main menu. It gives bonus XP and a streak; missing a day resets the streak.
 - **Ride now**: the first menu button starts a quick race on the map already loaded behind the menu, so there are no menus and no map load. A player's first race is against Rookies, later ones against Pros.
+- **Daily bonus**: the first race or stunt level finished each calendar day pays coins (🪙 100, 150, 200, 250, 300, 400, then 750 on day 7), which buy stunt bikes. The results screen says what tomorrow pays; the main menu shows the 7-day streak. Missing a day restarts at day 1.
+- **Controls card**: a player's first two starts hold the countdown until the card closes, the next eight show it while the countdown runs, and after that it no longer appears.
+- **Automatic graphics quality** (`client/src/core/autoQuality.js`): first visits start at High on PCs with 8+ cores and 8 GB+, Medium otherwise and on phones. If the frame rate stays under two thirds of its target (40 of 60 in races, 20 of 30 on menus) for 4 seconds, quality steps down one level at the next safe moment (menu, pause, countdown or results, never mid-race); below Low, the 30 FPS battery saver switches on. Picking a quality or frame rate in Settings turns this off.
+- **Frame-rate limit** (heat and battery): races draw at most 60 FPS (also on 120 Hz screens), menus, lobby, pause and results 30 FPS. Settings → Frame rate offers a 30 FPS battery saver for races.
 - **Auto next race**: after a single-player race, the suggested action (or Rematch) counts down from 10 and starts the next race by itself. A tap, click or new key press cancels it, and it pauses while the tab is hidden. Multiplayer is unaffected.
 
 **Analytics** are anonymous: a random install id, no names and no profile data. The client (`client/src/core/analytics.js`) batches events and posts them with `sendBeacon` to `/a` on the game server. In production the Worker validates them (`server/analytics.js`) and stores them in Workers Analytics Engine (dataset `velorush_events`). The Node server only validates them; set `VR_ANALYTICS=1` to log them. Analytics failures never affect the game.
 
-Events: `session_start`, `session_pause`, `session_end`, `menu_view`, `race_start`, `race_finish`, `race_quit`, `race_again`, `goal_click`, `auto_next`, `auto_cancel`, `personal_best`, `medal`, `level_up`, `daily_complete`, `multiplayer_race`, `multiplayer_finish`.
+Events: `session_start`, `session_pause`, `session_end`, `menu_view`, `race_start`, `race_finish`, `race_quit`, `race_again`, `goal_click`, `auto_next`, `auto_cancel`, `personal_best`, `medal`, `level_up`, `daily_complete`, `multiplayer_race`, `multiplayer_finish`, `stunt_start`, `stunt_finish`, `stunt_challenge`, `load_time` (ms until the first menu, by starting quality), `quality_auto` (automatic quality step, with the FPS that triggered it), `invite_join`, `streak_reward` (daily bonus day / coins). New event names are only stored once the Worker running the new `server/analytics.js` is deployed (`npm run deploy`).
 
 Columns: `blob1` event, `blob2` map, `blob3` mode, `blob4` detail (e.g. difficulty, `daily`, the source of a race start), `blob5` platform, `blob6` build (`web`, `app`, `crazygames`), `blob7` install id, `blob8` session id, `double1` value, `double2` second value. For example, `race_finish` has place / time, `session_start` has days since first play / session number, and `race_quit` has the % of the race done.
 
@@ -235,6 +257,14 @@ npm run track:preview # prints track stats and writes track.svg
 ```
 
 With the client running, `node tools/shot.mjs <dir> <menu|race|screens|ghost|mobile|check>` drives headless Chrome and saves screenshots. The `check` scenario verifies that terrain never covers the road. `node tools/mp-shot.mjs <dir>` plays a two-browser online race, and `node tools/perf.mjs` reports draw calls, triangles and FPS. These tools use your installed Chrome through `puppeteer-core`.
+
+Load time, as a first-time visitor sees it (fresh browser profile, so no cached shaders): `node tools/load-time.mjs <url> [quality ...]` serves numbers for a desktop, a 4× slower CPU and a phone; `node tools/load-profile.mjs <url>` (with `CPU=4` to slow it down) lists the functions that take the most time. Serve a build first, e.g. `cd client && npx vite preview --outDir dist-crazygames --port 4190`. The terrain build can be timed and checksummed without a browser: `node --import ./tools/alias-register.mjs tools/terrain-bench.mjs`.
+
+In-race cost: `URL=http://localhost:5173/ node tools/race-perf.mjs [quality] [cpuSlowdown] [map] [--mobile]` plays an 8-rider race and prints frame time (update vs render), draw calls, triangles and the hottest functions.
+
+Rendering notes: a material shared by instanced and plain meshes is split into one copy per shader variant, and shadow-casting InstancedMeshes get their own depth material (`client/src/render/materialVariants.js`); otherwise three rebuilds program parameters on every draw. Wheel spokes and brake rotors are single-pass (three draws transparent double-sided materials twice, flagging them changed in between). Static scenery has `matrixAutoUpdate` off (props that move are found by running `Props.animated`). Riders merge rigid parts that share a material, skip the shadow map beyond 30 m and hide small parts beyond 45 m (25 m on phones).
+
+Load-time notes: shaders are compiled with `compileAsync` against the post-processing target (KHR_parallel_shader_compile, no main-thread stalls), shadows use `PCFShadowMap` (three r180+ removed `PCFSoftShadowMap` and swapping it on the first frame recompiled every shader), the terrain far-field weight uses a lookup table instead of `Math.pow` (under 0.2 mm of height difference), and normal maps skip per-pixel modulo work.
 
 ## Remaining improvements for production
 

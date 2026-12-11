@@ -21,6 +21,13 @@ function blobTexture() {
   return blobTex;
 }
 import { wrapAngle } from '@shared/math.js';
+import { isMobile } from '../core/device.js';
+
+// riders farther than this from the camera skip the shadow map (they keep the soft contact shadow)
+const SHADOW_LOD_M = 30;
+// small parts (pedals, cranks, cables, bottle, glasses…) are hidden beyond this: phones draw riders
+// much smaller, so they switch earlier (each hidden part is one draw call less per rider)
+const DETAIL_LOD_M = isMobile() ? 25 : 45;
 
 const _w = {};
 const _c = {};
@@ -137,7 +144,11 @@ export class RiderView {
       dt,
       time,
     );
-    if (camPos) this.model.setDetail(this.isLocal || camPos.distanceToSquared(this.position) < 45 * 45);
+    if (camPos) {
+      const d2 = camPos.distanceToSquared(this.position);
+      this.model.setDetail(this.isLocal || d2 < DETAIL_LOD_M * DETAIL_LOD_M);
+      this.model.setShadows(this.isLocal || d2 < SHADOW_LOD_M * SHADOW_LOD_M);
+    }
     if (camPos && !this.isLocal) {
       const d = camPos.distanceTo(this.position);
       this.tag.visible = d < 140 && this.visible;
@@ -196,7 +207,11 @@ export class RiderView {
     this.blob2.rotation.set(0, g.yaw, 0);
     this.blob2.scale.set(1.1, 0.45 + 0.55 * g.lying, 1);
     this.blob2.material.opacity = 0.5 * Math.max(0, 1 - above * 0.4);
-    if (camPos) model.setDetail(this.isLocal || camPos.distanceToSquared(this.position) < 45 * 45);
+    if (camPos) {
+      const d2 = camPos.distanceToSquared(this.position);
+      model.setDetail(this.isLocal || d2 < DETAIL_LOD_M * DETAIL_LOD_M);
+      model.setShadows(this.isLocal || d2 < SHADOW_LOD_M * SHADOW_LOD_M);
+    }
     if (camPos && !this.isLocal) this.tag.visible = camPos.distanceTo(this.position) < 140 && this.visible;
   }
 

@@ -1,12 +1,26 @@
-// Profile + settings persisted in localStorage (guarded: storage may be unavailable).
+// Profile + settings persistence (guarded: storage may be unavailable).
+// On CrazyGames, profile and settings go to the SDK Data module (synced to the player's CrazyGames
+// account across devices when logged in; local storage for guests). Ghost replays stay in this
+// browser's localStorage: they are large, and the Data module has a 1 MB limit for the whole game.
 import { XP } from '@shared/constants.js';
+import { platform } from './platform.js';
 
 const KEY_PROFILE = 'velorush.profile.v1';
 const KEY_SETTINGS = 'velorush.settings.v1';
+const SYNCED = [KEY_PROFILE, KEY_SETTINGS];
+
+function local() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+const store = (key) => (SYNCED.includes(key) && platform.storage) || local();
 
 function load(key) {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = store(key)?.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -14,13 +28,34 @@ function load(key) {
 }
 function save(key, v) {
   try {
-    localStorage.setItem(key, JSON.stringify(v));
+    store(key)?.setItem(key, JSON.stringify(v));
   } catch {
     /* ignore */
   }
 }
 
+/**
+ * First run with the CrazyGames Data module: bring over progress this browser already has in
+ * localStorage (players from before the SDK, or the web build on the same origin). Never
+ * overwrites data the Data module already holds (e.g. synced from another device).
+ */
+export function migrateToPlatformStorage() {
+  const remote = platform.storage;
+  const ls = local();
+  if (!remote || !ls) return;
+  for (const key of SYNCED) {
+    try {
+      if (remote.getItem(key) != null) continue;
+      const v = ls.getItem(key);
+      if (v != null) remote.setItem(key, v);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 import { isMobile } from './device.js';
+import { initialQuality } from './autoQuality.js';
 
 function defaultServer() {
   const env = import.meta.env?.VITE_SERVER_URL;
@@ -33,8 +68,11 @@ function defaultServer() {
 
 export function loadSettings() {
   const d = {
-    // phones default to Medium (full content; mobile render path caps resolution); PC stays High
-    quality: isMobile() ? 'medium' : 'high',
+    // first visit: phones and smaller PCs start at Medium, the rest at High; then the frame-rate
+    // watcher (autoQuality.js) steps down while play stays choppy, until the player picks one
+    quality: initialQuality(),
+    qualityAuto: true,
+    fps: 60, // 30 = Battery saver (races drawn at 30 fps)
     speedFx: true,
     showFps: false,
     cam: 1,

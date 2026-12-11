@@ -18,16 +18,20 @@ import { STUNT_LEVEL_BY_ID } from '@shared/stunts/levels.js';
 import { buildCourse } from '@shared/stunts/course.js';
 import { StuntWorld } from '../world/StuntWorld.js';
 import { NetClient } from '../net/NetClient.js';
-import { loadSettings, loadProfile, saveSettings } from './Storage.js';
+import { loadSettings, loadProfile, saveSettings, saveProfile } from './Storage.js';
+import { platform } from './platform.js';
+import { splitMaterialVariants } from '../render/materialVariants.js';
 import { enterMobileFullscreen, keepMobileFullscreen, isMobile } from './device.js';
 import { Installer, isStandalone } from './install.js';
 import { analytics } from './analytics.js';
+import { AutoQuality } from './autoQuality.js';
 
 export class App {
   constructor() {
     this.track = null;
     this.settings = loadSettings();
     this.profile = loadProfile();
+    this.autoQuality = new AutoQuality(this);
     this.time = 0;
     this.session = null;
     this.demo = null;
@@ -83,6 +87,37 @@ export class App {
     this.net.autoReconnect();
   }
 
+  /** CrazyGames: invite links, portal mute and the account name (all no-ops off the portal). */
+  afterPlatformReady() {
+    platform.onMuteChange(() => this.audio.applyVolumes());
+    this.audio.applyVolumes();
+    const room = platform.inviteRoom();
+    if (room) this.joinInvite(room);
+    platform.onJoinRoom((code) => this.joinInvite(code));
+    platform.username().then((name) => {
+      // only replace the random default name, never one the player chose
+      if (!name || !/^Rider\d{3}$/.test(this.profile.name)) return;
+      this.profile.name = name.slice(0, 16);
+      saveProfile(this.profile);
+      this.net.sendProfile();
+      this.ui.refreshProfile();
+    });
+  }
+
+  /** Arrived from (or accepted) a friend's invite: straight into their room. */
+  joinInvite(code) {
+    analytics.track('invite_join', { x: platform.name });
+    const go = () => {
+      this.ui.showMenu('mp');
+      this.net.joinRoom(code);
+    };
+    if (this.session) {
+      if (this.session.isNet) this.net.leaveRoom(true);
+      this.quitToMenu('mp');
+      setTimeout(go, 450);
+    } else go();
+  }
+
   /**
    * Switch the whole world to another map (terrain, props, sky, weather, audio).
    * Every client builds identical geometry from the id — nothing is streamed.
@@ -114,7 +149,7 @@ export class App {
       this.audio.setAmbience(this.world.theme.ambience);
       this.applySettings();
       if (!this.session) this.startDemo();
-      this.renderer.renderer.compile(this.renderer.scene, this.renderer.camera);
+      await this.renderer.warmUp();
       this.settings.track = id;
       if (!first) saveSettings(this.settings);
       this.loading = false;
@@ -154,7 +189,7 @@ export class App {
       this.ui.setTrack(this.track);
       this.audio.setAmbience(this.world.theme.ambience);
       this.applySettings();
-      this.renderer.renderer.compile(this.renderer.scene, this.renderer.camera);
+      await this.renderer.warmUp();
       this.loading = false;
       this.last = performance.now();
       this.ui.hideLoading();
@@ -168,7 +203,12 @@ export class App {
     return this.loadTrack(this.settings.track || 'mountain', true);
   }
 
+  saveSettings() {
+    saveSettings(this.settings);
+  }
+
   applySettings() {
+    this.autoQuality?.reset();
     const s = this.settings;
     this.renderer.setQuality(s.quality, this.world);
     this.world.setQuality(s.quality);
@@ -228,6 +268,7 @@ export class App {
         this.endSession();
         this.stopDemo();
         this.session = new LocalSession(this, opts);
+        splitMaterialVariants(this.renderer.scene); // riders just joined the scene
         this.chase.snapBehind(this._buildTarget());
         this.chase.setMode('orbit');
       } catch (err) {
@@ -255,6 +296,7 @@ export class App {
         this.stopDemo();
         this.ui.stuntLabel = `L${level.n} ${level.name}`;
         this.session = new StuntSession(this, { levelId, ...opts });
+        splitMaterialVariants(this.renderer.scene); // riders just joined the scene
         this.chase.snapBehind(this._buildTarget());
         this.chase.setMode('orbit');
       } catch (err) {
@@ -275,6 +317,7 @@ export class App {
     this.endSession();
     this.stopDemo();
     this.session = session;
+    splitMaterialVariants(this.renderer.scene);
     this.chase.setMode('orbit');
   }
 
@@ -367,9 +410,27 @@ export class App {
     return T;
   }
 
+  /**
+   * Frame-rate limit (ms between drawn frames). The browser calls the loop at the screen's refresh
+   * rate (120 Hz on many phones and tablets), and every frame redraws the whole 3D scene: that is
+   * what makes phones hot. Riding: 60 fps (30 with Battery saver). Menus, lobby, pause and results
+   * only show the backdrop: 30 fps.
+   */
+  _frameInterval() {
+    const s = this.session;
+    const riding = !!s && !s.paused && !this._pauseOverlay && (s.phase === 'countdown' || s.phase === 'racing' || s.phase === 'finished');
+    if (riding && this.settings.fps !== 30) return 1000 / 60;
+    return 1000 / 30;
+  }
+
   frame() {
     if (this.loading) return;
     const now = performance.now();
+    const interval = this._frameInterval();
+    // 1.5 ms of slack: refresh intervals jitter, and a 60 Hz screen must not drop to 30 fps
+    if (now - (this._drawAt || 0) < interval - 1.5) return;
+    // keep a steady cadence (no drift), but never try to catch up after a stall
+    this._drawAt = now - this._drawAt < interval * 2 ? this._drawAt + interval : now;
     const realDt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     // slow motion: hold ~30% speed, then ease back to real time
@@ -473,6 +534,9 @@ export class App {
         this.world.props.setClock(`${m}:${(h.time % 60).toFixed(1).padStart(4, '0')}`);
       }
     }
+    this.autoQuality.update(realDt);
+    // portal gameplay events: riding (countdown to finish, not paused) vs menus, results, pause
+    platform.setPlaying(!!s && !s.paused && !this._pauseOverlay && (s.phase === 'countdown' || s.phase === 'racing' || s.phase === 'finished'));
     // fps
     this.fpsAcc += realDt;
     this.fpsFrames++;

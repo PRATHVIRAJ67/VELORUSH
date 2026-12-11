@@ -34,17 +34,28 @@ export function heightToNormal(heightCanvas, strength = 2) {
   const out = canvas(w, h);
   const ctx = out.getContext('2d');
   const img = ctx.createImageData(w, h);
-  const H = (x, y) => src[(((y + h) % h) * w + ((x + w) % w)) * 4] / 255;
+  // wrapped neighbour offsets precomputed (this runs for every pixel of several large textures)
+  const left = new Int32Array(w);
+  const right = new Int32Array(w);
+  for (let x = 0; x < w; x++) {
+    left[x] = ((x - 1 + w) % w) * 4;
+    right[x] = ((x + 1) % w) * 4;
+  }
+  const d = img.data;
+  const k = strength / 255;
   for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    const up = ((y - 1 + h) % h) * w * 4;
+    const down = ((y + 1) % h) * w * 4;
     for (let x = 0; x < w; x++) {
-      const dx = (H(x + 1, y) - H(x - 1, y)) * strength;
-      const dy = (H(x, y + 1) - H(x, y - 1)) * strength;
-      const l = Math.hypot(dx, dy, 1);
-      const i = (y * w + x) * 4;
-      img.data[i] = (-dx / l) * 127 + 128;
-      img.data[i + 1] = (dy / l) * 127 + 128;
-      img.data[i + 2] = (1 / l) * 127 + 128;
-      img.data[i + 3] = 255;
+      const dx = (src[row + right[x]] - src[row + left[x]]) * k;
+      const dy = (src[down + x * 4] - src[up + x * 4]) * k;
+      const l = Math.sqrt(dx * dx + dy * dy + 1);
+      const i = row + x * 4;
+      d[i] = (-dx / l) * 127 + 128;
+      d[i + 1] = (dy / l) * 127 + 128;
+      d[i + 2] = (1 / l) * 127 + 128;
+      d[i + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);

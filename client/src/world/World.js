@@ -31,7 +31,8 @@ export class World {
     progress(0.05, `Building ${track.name}…`);
     await frame();
     this.terrain = new Terrain(track);
-    scene.add(this.terrain.build());
+    this.terrainGroup = this.terrain.build();
+    scene.add(this.terrainGroup);
 
     progress(0.4, 'Paving the road…');
     await frame();
@@ -39,12 +40,14 @@ export class World {
     this.padTex = road.padTex;
     const roadMesh = road.group.getObjectByName('road');
     this.roadMaterials = Array.isArray(roadMesh.material) ? roadMesh.material : [roadMesh.material];
+    this.roadGroup = road.group;
     scene.add(road.group);
 
     progress(0.55, 'Building the village…');
     await frame();
     this.props = new Props(track, this.terrain);
-    scene.add(this.props.build());
+    this.propsGroup = this.props.build();
+    scene.add(this.propsGroup);
 
     progress(0.7, 'Planting pine forests…');
     await frame();
@@ -55,7 +58,8 @@ export class World {
       this.props.exclusions.push({ x: p.x, z: p.z, r: this.terrain.W + 7 });
     }
     this.vegetation = new Vegetation(this.terrain, track, this.props.exclusions, this.props.crowdCells);
-    scene.add(this.vegetation.build());
+    this.vegGroup = this.vegetation.build();
+    scene.add(this.vegGroup);
 
     progress(0.85, 'Painting the sky…');
     await frame();
@@ -77,8 +81,40 @@ export class World {
     this._helicopter();
     this.weather = new Weather(this, this.renderer);
     this.weather.apply('clear');
+    this._freezeStatic();
     progress(1, 'Ready');
     await frame();
+  }
+
+  /**
+   * Static scenery never moves, but three recomposes every object's matrix every frame unless told
+   * otherwise (~1,100 objects). Terrain, road and vegetation never move (trees sway in the shader);
+   * props move only through Props.animated, so those objects are found by running the animations at
+   * two different times and keeping auto-update on whatever changed.
+   */
+  _freezeStatic() {
+    const groups = [this.terrainGroup, this.roadGroup, this.vegGroup, this.propsGroup].filter(Boolean);
+    const moving = new Set();
+    const anim = this.props?.animated || [];
+    if (anim.length && this.propsGroup) {
+      const snap = new Map();
+      this.propsGroup.traverse((o) => snap.set(o, [...o.position.toArray(), ...o.quaternion.toArray(), ...o.scale.toArray()].join()));
+      for (const f of anim) f(1.234);
+      for (const f of anim) f(7.891);
+      this.propsGroup.traverse((o) => {
+        if (snap.get(o) !== [...o.position.toArray(), ...o.quaternion.toArray(), ...o.scale.toArray()].join()) moving.add(o);
+      });
+      for (const f of anim) f(0); // back to the start pose
+    }
+    for (const g of groups) {
+      g.traverse((o) => {
+        if (moving.has(o)) return;
+        o.updateMatrix();
+        o.matrixAutoUpdate = false;
+      });
+      g.updateMatrixWorld(true);
+    }
+    this.frozen = { moving: moving.size };
   }
 
   _birds() {

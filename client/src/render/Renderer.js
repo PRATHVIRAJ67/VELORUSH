@@ -8,6 +8,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { setMaxAnisotropy } from '../world/textures.js';
 import { isMobile } from '../core/device.js';
+import { splitMaterialVariants, assignInstancedDepthMaterials } from './materialVariants.js';
 
 // Radial speed blur + vignette + slight chromatic fringe, driven by speed.
 const SpeedShader = {
@@ -54,7 +55,9 @@ export class Renderer {
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.0;
     r.shadowMap.enabled = true;
-    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three r180+ removed PCFSoftShadowMap (it swaps in PCFShadowMap on the first shadow render, which
+    // invalidates every shader compiled before it): ask for PCFShadowMap directly
+    r.shadowMap.type = THREE.PCFShadowMap;
     container.prepend(r.domElement);
     r.domElement.id = 'game-canvas';
     setMaxAnisotropy(Math.min(8, r.capabilities.getMaxAnisotropy()));
@@ -83,7 +86,6 @@ export class Renderer {
     if (isMobile()) ratio = q === 'low' ? Math.min(dpr, 1) : q === 'medium' ? Math.min(dpr, 1.5) : q === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 2);
     r.setPixelRatio(ratio);
     r.shadowMap.enabled = q !== 'low';
-    r.shadowMap.type = q === 'high' || q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     const sun = world?.lights?.sun;
     if (sun) {
       const size = q === 'ultra' ? 4096 : q === 'high' ? 2048 : 1024;
@@ -154,6 +156,45 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
+  }
+
+  /**
+   * Compiles every shader the first frames need without freezing the page, then draws one frame
+   * (behind the loading screen) so what is left (shadow depth, a few post variants) is compiled too.
+   * WebGL compiles shaders in parallel off the main thread when KHR_parallel_shader_compile is
+   * available; three's synchronous compile() waits for each program in turn on the first draw.
+   */
+  async warmUp() {
+    const r = this.renderer;
+    splitMaterialVariants(this.scene);
+    assignInstancedDepthMaterials(this.scene);
+    try {
+      // with post-processing the scene is drawn into an off-screen target (tone mapping happens in the
+      // last pass), which needs different shader variants than drawing straight to the screen:
+      // compile against the composer's target. Programs are created synchronously inside compileAsync.
+      const prev = r.getRenderTarget();
+      if (this.composer) r.setRenderTarget(this.composer.readBuffer);
+      const jobs = [r.compileAsync(this.scene, this.camera)];
+      // post-processing materials live on full-screen quads outside the scene
+      const mats = new Set();
+      const take = (v) => {
+        if (v?.isMaterial) mats.add(v);
+        else if (Array.isArray(v)) v.forEach(take);
+      };
+      for (const pass of this.composer?.passes || []) for (const k of Object.keys(pass)) if (k !== 'scene' && k !== 'camera') take(pass[k]);
+      if (mats.size) {
+        const post = new THREE.Scene();
+        const quad = new THREE.PlaneGeometry(2, 2);
+        for (const m of mats) post.add(new THREE.Mesh(quad, m));
+        jobs.push(r.compileAsync(post, this.camera).finally(() => quad.dispose()));
+      }
+      r.setRenderTarget(prev);
+      // never hold the loading screen on a driver that does not report completion
+      await Promise.race([Promise.all(jobs), new Promise((r) => setTimeout(r, 8000))]);
+    } catch (e) {
+      console.warn('shader warm-up', e);
+    }
+    this.render(0);
   }
 
   render(dt) {

@@ -1,5 +1,6 @@
 // Fully procedural WebAudio sound: no audio files required.
 import { Music } from './Music.js';
+import { platform } from '../core/platform.js';
 import { clamp } from '@shared/math.js';
 
 export class AudioEngine {
@@ -115,7 +116,8 @@ export class AudioEngine {
     if (!this.ready) return;
     const s = this.settings;
     const t = this.ctx.currentTime;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : s.master, t, 0.05);
+    // the portal can mute the game (CrazyGames settings / ads)
+    this.master.gain.setTargetAtTime(this.muted || platform.muted ? 0 : s.master, t, 0.05);
     this.sfx.gain.setTargetAtTime(s.sfx, t, 0.05);
     this.amb.gain.setTargetAtTime(s.sfx * 0.9, t, 0.05);
     this.musicBus.gain.setTargetAtTime(s.music * 0.55, t, 0.05);
@@ -405,7 +407,7 @@ export class AudioEngine {
 
   say(text) {
     try {
-      if (!window.speechSynthesis || this.muted) return;
+      if (!window.speechSynthesis || this.muted || platform.muted) return;
       const u = new SpeechSynthesisUtterance(text);
       u.rate = 1.1;
       u.pitch = 0.9;

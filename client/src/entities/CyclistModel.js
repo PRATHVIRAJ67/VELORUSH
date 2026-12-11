@@ -26,7 +26,9 @@ function sharedAssets() {
       const c = makeCarbon();
       return new THREE.MeshPhysicalMaterial({ map: c.map, normalMap: c.normalMap, normalScale: new THREE.Vector2(0.35, 0.35), roughness: 0.32, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.15 });
     })(),
-    rotor: new THREE.MeshStandardMaterial({ map: makeRotor(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.3, metalness: 1 }),
+    // flat discs: one pass is enough (three otherwise draws transparent double-sided materials twice per
+    // frame, flipping side + needsUpdate between the passes, which rebuilds program parameters every draw)
+    rotor: new THREE.MeshStandardMaterial({ map: makeRotor(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, forceSinglePass: true, roughness: 0.3, metalness: 1 }),
     spokes: makeSpokes(false),
     spokesBlur: makeSpokes(true),
   };
@@ -332,7 +334,12 @@ export class CyclistModel {
       });
     }
     for (const d of this.details) d.castShadow = false;
+    this._mergeRigidParts();
     this.detailOn = true;
+    // parts drawn into the shadow map (switched off for far riders: setShadows)
+    this.casters = [];
+    this.root.traverse((o) => o.isMesh && o.castShadow && this.casters.push(o));
+    this.shadowsOn = true;
     this._rock = 0;
     this._hipOff = new THREE.Vector3();
     this._tuck = 0;
@@ -342,6 +349,68 @@ export class CyclistModel {
     this._crankVis = 0;
     this._lastCrank = 0;
     this._pose = { tmp: new THREE.Vector3(), target: new THREE.Vector3(), hip: new THREE.Vector3(), shoulder: new THREE.Vector3(), dir: new THREE.Vector3(), joint: new THREE.Vector3(), mid: new THREE.Vector3(), end: new THREE.Vector3(), pole: new THREE.Vector3() };
+  }
+
+  /**
+   * Fewer draw calls: parts that never move relative to their parent and share a material are
+   * merged into one mesh per (parent, material, detail LOD, shadow) group. Animated parts (limbs,
+   * torso, hips, neck, pedals, crank arms) and every Group stay as they are, so posing is unchanged.
+   */
+  _mergeRigidParts() {
+    const animated = new Set([this.torso, this.hips, this.neck, ...this.pedals, ...this.cranks]);
+    for (const l of this.legs) animated.add(l.thigh).add(l.shin).add(l.foot);
+    for (const a of this.arms) animated.add(a.upper).add(a.fore).add(a.glove);
+    const details = new Set(this.details);
+    const parents = [this.body, this.steerPivot, this.head, this.frontWheel.userData.spin, this.rearWheel.userData.spin];
+    for (const parent of parents) {
+      // a mesh with mesh children (the bottle with its cap and cage): lift the children into the parent
+      for (const c of [...parent.children]) {
+        if (!c.isMesh || animated.has(c) || !c.children.length || !c.children.every((k) => k.isMesh && !k.children.length)) continue;
+        c.updateMatrix();
+        for (const k of [...c.children]) {
+          k.updateMatrix();
+          k.matrix.premultiply(c.matrix);
+          k.matrix.decompose(k.position, k.quaternion, k.scale);
+          parent.add(k);
+          if (details.has(c)) details.add(k);
+        }
+      }
+      const groups = new Map();
+      for (const c of parent.children) {
+        if (!c.isMesh || animated.has(c) || c.children.length || Array.isArray(c.material) || !c.visible) continue;
+        const key = `${c.material.uuid}|${details.has(c)}|${c.castShadow}|${c.renderOrder}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      }
+      for (const list of groups.values()) {
+        if (list.length < 2) continue;
+        const geos = list.map((c) => {
+          c.updateMatrix();
+          const g = (c.geometry.index ? c.geometry.toNonIndexed() : c.geometry.clone()).applyMatrix4(c.matrix);
+          for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(name)) g.deleteAttribute(name);
+          return g;
+        });
+        const names = (g) => Object.keys(g.attributes).sort().join();
+        if (!geos.every((g) => names(g) === names(geos[0]))) {
+          geos.forEach((g) => g.dispose());
+          continue;
+        }
+        const merged = new THREE.Mesh(mergeGeometries(geos), list[0].material);
+        geos.forEach((g) => g.dispose());
+        merged.castShadow = list[0].castShadow;
+        merged.receiveShadow = list[0].receiveShadow;
+        merged.renderOrder = list[0].renderOrder;
+        parent.add(merged);
+        const isDetail = details.has(list[0]);
+        for (const c of list) {
+          parent.remove(c);
+          c.geometry.dispose();
+          details.delete(c);
+        }
+        if (isDetail) details.add(merged);
+      }
+    }
+    this.details = [...details].filter((d) => d.parent);
   }
 
   _wheel(deep, accentMat, opts = null) {
@@ -369,7 +438,7 @@ export class CyclistModel {
       stripe2.position.x = -0.001;
       spin.add(stripe2);
     }
-    const spokeMat = new THREE.MeshBasicMaterial({ map: S.spokes, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide, depthWrite: false });
+    const spokeMat = new THREE.MeshBasicMaterial({ map: S.spokes, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
     if (opts?.disc) {
       // solid disc wheel (time trial bikes)
       spokeMat.map = null;
@@ -465,6 +534,16 @@ export class CyclistModel {
     for (const d of this.details) d.visible = on;
   }
 
+  /**
+   * Shadow LOD: a far rider's real shadow is a few pixels, but its ~23 parts are still drawn into
+   * the shadow map every frame. Far riders keep only their soft contact shadow (RiderView blob).
+   */
+  setShadows(on) {
+    if (on === this.shadowsOn || this.ghost) return;
+    this.shadowsOn = on;
+    for (const c of this.casters) c.castShadow = on;
+  }
+
   /** Free this rider's own materials + jersey/helmet textures (shared bike assets stay cached). */
   dispose() {
     const shared = new Set(Object.values(sharedAssets()));
@@ -478,6 +557,7 @@ export class CyclistModel {
   }
 
   setGhost(on) {
+    this.ghost = on;
     this.root.traverse((o) => {
       if (!o.isMesh) return;
       const mats = Array.isArray(o.material) ? o.material : [o.material];

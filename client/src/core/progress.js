@@ -157,3 +157,28 @@ export function completeDaily(profile, ch) {
   profile.daily = { last: ch.key, streak, best: Math.max(streak, st.best) };
   return { streak, xp: DAILY_XP + dailyStreakXp(streak) };
 }
+
+// ---------------------------------------------------------------- Daily bonus (login streak)
+// Coins for the first race (or stunt run) finished each calendar day. Seven-day cycle that grows
+// toward a big day 7; missing a day starts again at day 1. Coins go to the Stunt Park wallet (bikes).
+export const LOGIN_COINS = [100, 150, 200, 250, 300, 400, 750];
+
+/** Today's bonus as the player sees it: {key, claimedToday, day 1..7, coins, tomorrowDay, tomorrowCoins}. */
+export function loginBonusStatus(profile, date = new Date()) {
+  const key = dayKey(date);
+  const L = profile.login || {};
+  const claimedToday = L.last === key;
+  const alive = claimedToday || (!!L.last && dayNumber(key) - dayNumber(L.last) === 1);
+  const streakDay = alive ? Math.min(7, Math.max(0, L.day | 0)) : 0;
+  const day = claimedToday ? Math.max(1, streakDay) : (streakDay % 7) + 1;
+  const tomorrowDay = (day % 7) + 1;
+  return { key, claimedToday, day, coins: LOGIN_COINS[day - 1], tomorrowDay, tomorrowCoins: LOGIN_COINS[tomorrowDay - 1] };
+}
+
+/** Marks today's bonus collected. Returns the status (with the coins to pay) or null if already collected. */
+export function claimLoginBonus(profile, date = new Date()) {
+  const st = loginBonusStatus(profile, date);
+  if (st.claimedToday) return null;
+  profile.login = { last: st.key, day: st.day };
+  return st;
+}
