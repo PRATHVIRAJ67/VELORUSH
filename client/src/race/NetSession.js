@@ -252,6 +252,7 @@ export class NetSession extends SessionBase {
       canSkip: false,
       rematchLabel: 'Back to lobby',
       menuLabel: 'Leave room',
+      kick: this.net.room?.hostId === id,
     };
   }
 

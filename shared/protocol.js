@@ -19,6 +19,8 @@ export const C = {
   PROFILE: 'profile', // {name, look, bikeId}
   PING: 'ping', // {c}
   STUNT_DONE: 'stuntdone', // {score, complete, fail, time, u, st} stunt challenge: final result of my run
+  KICK: 'kick', // {id} host removes a rider from the room (they cannot rejoin it)
+  NEXT_NOW: 'nextnow', // host: start the scheduled next stunt level now instead of waiting
 };
 
 // server -> client
@@ -32,7 +34,7 @@ export const S = {
   CORRECT: 'correct', // {u, d, v}
   RESULTS: 'results', // {rows, laps}
   PONG: 'pong', // {c, s}
-  LEFT: 'left', // you left the room
+  LEFT: 'left', // {kicked?} you left the room (kicked: the host removed you)
   PUBLIC: 'public', // {rooms: [{code, track, weather, laps, players, max, host, state}]} joinable public lobbies
   MATCH: 'match', // {code, created, fallback, players, max} result of QUICK / JOIN_PUBLIC
   SHUTDOWN: 'shutdown', // server going down

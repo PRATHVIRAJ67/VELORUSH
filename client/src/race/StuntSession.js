@@ -302,12 +302,28 @@ export class StuntSession extends SessionBase {
       const id = this.net.id;
       const rows = (this.serverRows || this._liveRows()).map((r, i) => ({ ...r, place: i + 1, isLocal: r.id === id }));
       const mine = rows.find((r) => r.isLocal);
+      const room = this.net.room;
+      const isHost = room?.hostId === id;
+      // the room rides on by itself: next level (or the same one again) after a short countdown
+      const nx = this.serverRows && room?.phase === 'results' ? room.next : null;
+      const nl = nx && STUNT_LEVEL_BY_ID[nx.level];
+      let goal = null;
+      if (nl) {
+        this._tickNext();
+        const left = Math.max(0, Math.ceil((nx.at - this.net.serverNow()) / 1000));
+        goal = {
+          title: `${nx.retry ? 'Again' : 'Next'}: L${nl.n} ${nl.name}`,
+          sub: `${nx.retry ? 'Nobody completed it. ' : ''}Starts in ${left}s for everyone in the room`,
+          action: isHost ? { label: 'Start now', netNext: true, kind: 'stunt_next_now' } : null,
+        };
+      }
       return {
         title: this.spectator ? 'Challenge results' : mine ? `You placed ${this.ordinal(mine.place)}` : 'Challenge results',
         sub: `Stunt challenge · L${level.n} ${level.name} · Room ${this.net.room?.code || ''}${this.serverRows ? ' · official' : ' · waiting for riders…'}`,
         columns: ['#', 'Rider', 'Score', 'Time'],
         rows,
-        finish: this.challengeFinish || null,
+        finish: this.challengeFinish ? { ...this.challengeFinish, goal } : goal ? { lines: [], goal } : null,
+        kick: isHost,
         stunt: this.spectator ? null : { challenge: true, score: res.score, objectives, complete: !!this.endInfo?.complete, time: res.time },
         canSkip: false,
         rematchLabel: 'Back to lobby',
@@ -579,7 +595,21 @@ export class StuntSession extends SessionBase {
     }
   }
 
+  /** Results showing a scheduled next level: redraw every second so the "starts in" countdown ticks. */
+  _tickNext() {
+    if (this._nextTimer) return;
+    this._nextTimer = setInterval(() => {
+      if (this.phase !== 'results' || !this.net.room?.next) {
+        clearInterval(this._nextTimer);
+        this._nextTimer = null;
+        return;
+      }
+      this.app.ui.refreshResults(this.results());
+    }, 1000);
+  }
+
   onRoom(room) {
+    if (this.phase === 'results') this.app.ui.refreshResults(this.results());
     if (room.phase === 'lobby' && this.phase === 'results' && this._wantLobby) {
       this.app.endSession();
       // back to the racing world behind the lobby (the sky course is rebuilt on the next start)
@@ -595,6 +625,7 @@ export class StuntSession extends SessionBase {
   }
 
   dispose() {
+    clearInterval(this._nextTimer);
     this.view.dispose();
     for (const r of this.remotes.values()) r.view.dispose();
     if (this.world.isStunt) this.world.run = null;

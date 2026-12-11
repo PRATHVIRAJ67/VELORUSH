@@ -49,7 +49,8 @@ for (const p of [A, B]) {
   }, SHARED);
 }
 const shot = (p, n) => p.screenshot({ path: `${out}/${n}.png` });
-const inLobby = (p) => p.waitForFunction(() => document.getElementById('menu-lobby').classList.contains('show'), { timeout: 30000 });
+// the lobby can show under the loading screen (racing map rebuilt after a stunt level): wait for both
+const inLobby = (p) => p.waitForFunction(() => document.getElementById('menu-lobby').classList.contains('show') && !document.getElementById('loading').classList.contains('show'), { timeout: 60000 });
 // in-page pilot drives whatever stunt session is running
 const autopilot = (p) =>
   p.evaluate(async () => {
@@ -135,7 +136,12 @@ async function rideChallenge(level, tag, crashHost = false) {
   await shot(B, `04-${tag}-friend-riding`);
   for (const p of [A, B]) await p.waitForFunction(() => document.getElementById('results').classList.contains('show') && /official/.test(document.getElementById('res-sub').textContent), { timeout: 150000 }).catch(() => {});
   await sleep(800);
-  const res = await Promise.all([A, B].map((p) => p.evaluate(() => ({ head: document.getElementById('res-head').textContent, rows: [...document.querySelectorAll('#res-body tr')].map((r) => r.textContent.replace(/\s+/g, ' ').trim()), sub: document.getElementById('res-sub').textContent }))));
+  const res = await Promise.all([A, B].map((p) => p.evaluate(() => ({ head: document.getElementById('res-head').textContent, rows: [...document.querySelectorAll('#res-body tr')].map((r) => {
+      // the host's rows carry Kick buttons: compare the rider data only
+      const c = r.cloneNode(true);
+      c.querySelectorAll('.kick-btn').forEach((b) => b.remove());
+      return c.textContent.replace(/\s+/g, ' ').trim();
+    }), sub: document.getElementById('res-sub').textContent }))));
   ok(res[0].rows.length === 2 && /Score/.test(res[0].head) && JSON.stringify(res[0].rows) === JSON.stringify(res[1].rows), `${tag}: official ranking by score identical on both screens: ${res[0].rows.join(' | ')}`);
   await shot(A, `05-${tag}-host-results`);
   await shot(B, `06-${tag}-friend-results`);

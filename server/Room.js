@@ -10,7 +10,7 @@ import { maxAccel } from '@cyclegame/shared/physics.js';
 import { getTrack, TRACK_IDS } from '@cyclegame/shared/tracks.js';
 import { makeRng } from '@cyclegame/shared/math.js';
 import { StuntChallenge } from '@cyclegame/shared/stunts/challenge.js';
-import { STUNT_LEVEL_BY_ID } from '@cyclegame/shared/stunts/levels.js';
+import { STUNT_LEVEL_BY_ID, STUNT_LEVELS, levelIndex } from '@cyclegame/shared/stunts/levels.js';
 import { NITRO, RESPAWN } from '@cyclegame/shared/stunts/config.js';
 
 export function makeCode(existing) {
@@ -20,6 +20,9 @@ export function makeCode(existing) {
     if (!existing.has(c)) return c;
   }
 }
+
+/** Stunt challenge: seconds on the results screen before the room starts the next level by itself. */
+export const STUNT_NEXT_DELAY = 15;
 
 const clampInt = (v, lo, hi, d) => {
   const n = Math.round(Number(v));
@@ -49,6 +52,8 @@ export class Room {
     this.pairReadyAt = null; // when a 2nd rider got ready (20 s window)
     this.allReadyAt = null; // when everyone got ready (3 s window)
     this.onChange = null; // GameServer hook: public pool may need refreshing
+    this.kicked = new Set(); // rider ids the host removed: they cannot join this room again
+    this.next = null; // stunt challenge results: {at, level, retry} the level that starts by itself
   }
 
   // ---------------- public pool ----------------
@@ -112,6 +117,16 @@ export class Room {
     this.log(`room ${this.code}: ${m.client.name} ${reason}`);
     this.broadcastRoom();
     this.checkRaceEnd();
+  }
+
+  /** Host removes a rider (any phase). Returns the removed client, or null. */
+  kick(byId, id) {
+    if (byId !== this.hostId || id === byId) return null;
+    const m = this.members.get(id);
+    if (!m) return null;
+    this.kicked.add(id);
+    this.remove(id, 'was removed by the host');
+    return m.client;
   }
 
   disconnected(id) {
@@ -275,6 +290,7 @@ export class Room {
     if (this.phase === 'results') {
       this.phase = 'lobby';
       this.race = null;
+      this.next = null;
       for (const m of this.members.values()) {
         m.ready = false;
         m.spectator = false;
@@ -433,6 +449,7 @@ export class Room {
         if (now - m.leftAt > grace * 1000) this.remove(id, 'timed out');
       }
     }
+    if (this.phase === 'results' && this.next && now >= this.next.at) this.startNextStunt();
     if (this.phase === 'results' && this.resultsAt && now - this.resultsAt > 45000) this.backToLobby(null, false);
     if (this.isPublic && !this.isStunt && this.phase === 'lobby') this.publicAutoStart(now);
     const race = this.race;
@@ -481,6 +498,37 @@ export class Room {
     }
   }
 
+  /**
+   * Stunt challenge over: the room rides on by itself. Someone completed the level → the next
+   * level; nobody did → the same level again. The last level has nothing after it (results → lobby).
+   */
+  scheduleNextStunt(now = Date.now()) {
+    const level = this.race?.level;
+    const done = this.race?.racers.some((r) => r.complete);
+    const i = levelIndex(level?.id);
+    const nextLevel = done ? STUNT_LEVELS[i + 1] : level;
+    this.next = nextLevel ? { at: now + STUNT_NEXT_DELAY * 1000, level: nextLevel.id, retry: !done } : null;
+  }
+
+  /** The scheduled next level: everyone still connected rides it (the host can call it early). */
+  startNextStunt(byId = null) {
+    if (!this.isStunt || this.phase !== 'results' || !this.next) return;
+    if (byId !== null && byId !== this.hostId) return;
+    const level = STUNT_LEVEL_BY_ID[this.next.level];
+    this.next = null;
+    this.phase = 'lobby';
+    this.race = null;
+    this.settings.level = level.id;
+    this.settings.track = level.map;
+    for (const m of this.members.values()) {
+      m.ready = m.connected;
+      m.spectator = false;
+    }
+    if (![...this.members.values()].some((m) => m.ready)) return this.broadcastRoom();
+    this.log(`room ${this.code}: next stunt level ${level.id}`);
+    this.start(this.hostId, { readyOnly: true });
+  }
+
   checkRaceEnd() {
     const race = this.race;
     if (!race || this.phase !== 'racing') return;
@@ -492,6 +540,7 @@ export class Room {
       race.drainEvents();
       this.phase = 'results';
       this.resultsAt = now;
+      this.scheduleNextStunt(now);
       this.broadcast(S.RESULTS, this.resultsPayload());
       this.broadcastRoom();
       this.log(`room ${this.code}: stunt challenge finished`);
@@ -581,7 +630,7 @@ export class Room {
     for (let i = 0; i < this.botCount(); i++) {
       players.push({ id: `bot${i}`, name: `AI rider ${i + 1}`, bot: true, skill: AI_SKILLS[this.settings.skill].name, look: { jersey: '#5c6b85' }, ready: true });
     }
-    return { code: this.code, hostId: this.hostId, phase: this.phase, settings: this.settings, players, public: this.isPublic, startsAt: this.autoStartAt };
+    return { code: this.code, hostId: this.hostId, phase: this.phase, settings: this.settings, players, public: this.isPublic, startsAt: this.autoStartAt, next: this.phase === 'results' ? this.next : null };
   }
 
   broadcastRoom() {

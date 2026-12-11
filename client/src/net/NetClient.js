@@ -226,6 +226,16 @@ export class NetClient {
     this._send(C.LOBBY, { ready });
   }
 
+  /** Host: remove a rider from the room (they cannot rejoin it). */
+  kick(id) {
+    this._send(C.KICK, { id });
+  }
+
+  /** Host: start the stunt challenge's next level now instead of after the countdown. */
+  nextNow() {
+    this._send(C.NEXT_NOW, {});
+  }
+
   sendProfile() {
     if (!this.online) return;
     const p = this.app.profile;
@@ -299,6 +309,8 @@ export class NetClient {
         if (app.session?.isNet && m.resume) app.session.onResume(m);
         else if (app.session?.isNet && app.session.goAt === m.goAt) app.session.onResume(m);
         else {
+          // the stunt challenge moving on to its next level: close the finished run first
+          if (app.session?.isNet && app.session.phase === 'results') app.endSession();
           const begin = () => {
             app.startSession(m.mode === 'stunt' ? new StuntSession(app, { levelId: m.level }, this, m) : new NetSession(app, this, m));
             app.ui.renderLobbyTrack?.();
@@ -325,7 +337,8 @@ export class NetClient {
         if (/not found|full/.test(m.msg)) this.wantRoom = !!this.room;
         break;
       case S.LEFT:
-        this.room = null;
+        if (m.kicked) this._roomLost('The host removed you from the room.');
+        else this.room = null;
         break;
       case S.PUBLIC:
         app.ui.renderPublicList(m.rooms);

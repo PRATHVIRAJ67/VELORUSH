@@ -407,12 +407,15 @@ export class UI {
     // stunt results: solo shows the stunt summary instead of the race table; challenges rank by score
     $('results').classList.toggle('stunt-solo', !!res.stunt && !res.columns);
     this.stunt.renderResults(res.stunt);
+    // online, host only: remove a rider straight from the results (stunt challenges go level to level
+    // without the lobby in between)
+    const kick = (r) => (res.kick && r.id && !r.isLocal && !r.bot && this.app.net?.room?.players.some((p) => p.id === r.id) ? this._kickBtn(r.id) : '');
     $('res-head').innerHTML = (res.columns || ['#', 'Rider', 'Time', 'Best lap']).map((c) => `<th>${c}</th>`).join('');
     $('res-body').innerHTML = res.rows
       .map((r) =>
         res.columns
-          ? `<tr class="${r.isLocal ? 'me' : ''}"><td>${r.place}</td><td><i style="background:${r.color}"></i>${escapeHtml(r.name)}</td><td>${Math.round(r.score || 0).toLocaleString('en-US')}${r.complete ? ' ✓' : ''}</td><td>${r.time != null ? formatTime(r.time) : r.status || '—'}</td></tr>`
-          : `<tr class="${r.isLocal ? 'me' : ''}"><td>${r.place}</td><td><i style="background:${r.color}"></i>${escapeHtml(r.name)}</td>
+          ? `<tr class="${r.isLocal ? 'me' : ''}"><td>${r.place}</td><td><i style="background:${r.color}"></i>${escapeHtml(r.name)}${kick(r)}</td><td>${Math.round(r.score || 0).toLocaleString('en-US')}${r.complete ? ' ✓' : ''}</td><td>${r.time != null ? formatTime(r.time) : r.status || '—'}</td></tr>`
+          : `<tr class="${r.isLocal ? 'me' : ''}"><td>${r.place}</td><td><i style="background:${r.color}"></i>${escapeHtml(r.name)}${kick(r)}</td>
         <td>${r.time != null ? (r.gap != null ? formatGap(r.gap) : formatTime(r.time)) : r.status}</td><td>${r.best != null ? formatTime(r.best) : '—'}</td></tr>`,
       )
       .join('');
@@ -424,7 +427,7 @@ export class UI {
     $('btn-rematch').textContent = res.rematchLabel || 'Rematch';
     $('btn-res-menu').textContent = res.menuLabel || 'Main menu';
     const f = res.finish;
-    if (f && animateXp) {
+    if (f?.xp && animateXp) {
       // a moment worth celebrating: tell the portal (CrazyGames happytime)
       const me = res.rows.find((r) => r.isLocal);
       if (f.xp?.levelsUp || f.newRecord || f.medal || (me?.place === 1 && res.rows.length > 1) || res.stunt?.complete) platform.happytime();
@@ -444,7 +447,7 @@ export class UI {
         fill.style.width = `${(after.xp / XP.perLevel(after.level)) * 100}%`;
       }, 1700);
       $('res-level').innerHTML = levelsUp ? `<b class="lvlup">LEVEL UP! Level ${after.level}</b>` : `Level ${after.level} · ${after.xp}/${XP.perLevel(after.level)} XP`;
-    } else if (!f) {
+    } else if (!f?.xp) {
       $('xp-lines').innerHTML = '';
       $('res-level').textContent = '';
     }
@@ -598,6 +601,7 @@ export class UI {
           <i style="background:${p.look?.jersey || '#888'}"></i>
           <span class="nm">${escapeHtml(p.name)}${p.id === room.hostId ? ' <b class="host">HOST</b>' : ''}${p.bot ? ' <b class="bot">BOT</b>' : ''}${p.spectator ? ' <b class="spec">NEXT RACE</b>' : ''}</span>
           <span class="st ${p.ready || p.bot ? 'ok' : ''}">${p.bot ? (p.skill || '').toUpperCase() : p.connected === false ? 'RECONNECTING' : p.ready ? 'READY' : 'NOT READY'}</span>
+          ${isHost && !p.bot && p.id !== myId ? this._kickBtn(p.id) : ''}
         </li>`,
       )
       .join('');
@@ -617,6 +621,38 @@ export class UI {
     this._lobbyHint();
     clearInterval(this._hintTimer);
     if (room.startsAt) this._hintTimer = setInterval(() => this._lobbyHint(), 250);
+  }
+
+  _kickBtn(id) {
+    // lists are redrawn often (room updates, results countdown): the "Sure?" state lives here
+    const sure = this._kickSure?.id === id && performance.now() < this._kickSure.until;
+    return `<button class="kick-btn${sure ? ' confirm' : ''}" data-kick="${escapeHtml(id)}" title="Remove from the room">${sure ? 'Sure?' : 'Kick'}</button>`;
+  }
+
+  /** Kick needs two taps (the first turns the button into "Sure?" for 3 s): no accidental kicks. */
+  _onKickClick(e) {
+    const btn = e.target.closest('[data-kick]');
+    if (!btn) return false;
+    e.stopPropagation();
+    this.app.audio.play('ui');
+    const id = btn.dataset.kick;
+    if (!(this._kickSure?.id === id && performance.now() < this._kickSure.until)) {
+      this._kickSure = { id, until: performance.now() + 3000 };
+      btn.classList.add('confirm');
+      btn.textContent = 'Sure?';
+      setTimeout(() => {
+        if (!btn.isConnected || this._kickSure?.id !== id) return;
+        btn.classList.remove('confirm');
+        btn.textContent = 'Kick';
+      }, 3000);
+      return true;
+    }
+    this._kickSure = null;
+    const p = this.app.net.room?.players.find((x) => x.id === id);
+    this.app.net.kick(id);
+    btn.disabled = true;
+    if (p) this.toast(`${p.name} was removed from the room`, 2200);
+    return true;
   }
 
   _lobbyHint() {
@@ -803,9 +839,12 @@ export class UI {
     resClick('btn-rematch', () => app.session?.rematch ? app.session.rematch() : app.session?.restart());
     resClick('btn-res-menu', () => (app.session?.leaveResults ? app.session.leaveResults() : app.quitToMenu()));
     resClick('btn-res-skip', () => app.session?.skipToEnd?.());
+    $('lobby-players').addEventListener('click', (e) => this._onKickClick(e));
+    $('res-body').addEventListener('click', (e) => this._onKickClick(e));
     resClick('btn-goal', () => {
       const a = this.goal?.action;
       if (!a) return;
+      if (a.netNext) return app.net.nextNow();
       if (a.stunt) return app.startStunt(a.stunt, { source: 'next_level' });
       const auto = this._autoFiring; // started by the results countdown, not a click
       if (!auto) analytics.track('goal_click', { m: app.track.id, md: a.opts.mode, x: a.kind });

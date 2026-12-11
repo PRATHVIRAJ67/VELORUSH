@@ -217,7 +217,7 @@ export class GameServer {
     const mine = client.room;
     if (mine?.isPublic && mine.phase === 'lobby') return this._matched(client, mine, { fallback, created: false });
     const best = [...this.rooms.values()]
-      .filter((r) => r.listable && r !== mine)
+      .filter((r) => r.listable && r !== mine && !r.kicked.has(client.id))
       .sort((a, b) => b.members.size - a.members.size || a.createdAt - b.createdAt || (b.settings.track === track) - (a.settings.track === track))[0];
     if (best) {
       this._enter(client, best);
@@ -304,7 +304,7 @@ export class GameServer {
         if (this._matchCooldown(client)) return;
         const room = rooms.get(String(m.code || '').toUpperCase().trim());
         // re-validated here: the list the client saw may be stale (filled up, started, closed)
-        if (room && (room === client.room || room.listable)) {
+        if (room && (room === client.room || (room.listable && !room.kicked.has(client.id)))) {
           if (room !== client.room) this._enter(client, room);
           this._matched(client, room, { fallback: false, created: false });
         } else this._quickJoin(client, m.track, true);
@@ -320,6 +320,7 @@ export class GameServer {
         const code = String(m.code || '').toUpperCase().trim();
         const room = rooms.get(code);
         if (!room) return client.send(S.ERROR, { msg: `Room ${code} not found.` });
+        if (room.kicked.has(client.id) && !room.members.has(client.id)) return client.send(S.ERROR, { msg: 'The host removed you from that room.' });
         if (room.members.size >= NET.maxPlayers) return client.send(S.ERROR, { msg: 'That room is full (8 riders).' });
         this._enter(client, room);
         return;
@@ -346,6 +347,14 @@ export class GameServer {
         return;
       case C.LOBBY:
         client.room?.backToLobby(client.id, m.ready);
+        return;
+      case C.KICK: {
+        const out = client.room?.kick(client.id, String(m.id || ''));
+        if (out) out.send(S.LEFT, { kicked: true });
+        return;
+      }
+      case C.NEXT_NOW:
+        client.room?.startNextStunt(client.id);
         return;
       case C.STUNT_DONE:
         client.room?.onStuntDone(client.id, m);
